@@ -1,12 +1,12 @@
 # Kaggle Competitions
 
-Solutions, experiments and shared tooling for the Kaggle competitions I enter. Each competition has its own folder with notes, every experiment and its score, and the training code.
+The things I use in every Kaggle competition: my workflow, general notes, and a training pipeline that can stop and continue on another machine. Each competition has its own repository.
 
-## Competitions
+## Competition repositories
 
-| Competition | Task | Metric | Closes | Status | Best CV | Public LB |
-|---|---|---|---|---|---|---|
-| [Name That LLM](name-that-llm/) | Identify which of 18 language models wrote a short passage | Balanced accuracy | 14 Jan 2027 | Validation and baseline done, training encoders | 0.352 | – |
+| Repository | Task | Closes |
+|---|---|---|
+| [name-that-llm](https://github.com/prayag-1771/name-that-llm) | Identify which of 18 language models wrote a short passage | 14 Jan 2027 |
 
 ## How I work
 
@@ -19,33 +19,23 @@ Solutions, experiments and shared tooling for the Kaggle competitions I enter. E
 7. Scale up to larger models near the end.
 8. Blend, remove what does not help, and submit.
 
-Models are chosen by cross-validation, not by the public leaderboard.
+Models are chosen by cross-validation, not by the public leaderboard. More general lessons are in [KAGGLE_NOTES.md](KAGGLE_NOTES.md).
 
-## Layout
+## Pipeline
 
-```
-pipeline/             shared tools
-  resumable.py        checkpointing: a stopped job continues from where it was
-  runner.py           runs a job on Kaggle, then Colab, then a local GPU
-<competition>/
-  NOTES.md            problem, rules, findings, decisions
-  PLAN.md             what I intend to try, and in what order
-  experiments.csv     every experiment and its score
-  validate.py         folds and scoring shared by every experiment
-  jobs/               one folder per training job (job.json, train.py)
-KAGGLE_NOTES.md       general notes on competing
-```
+| File | What it does |
+|---|---|
+| [pipeline/resumable.py](pipeline/resumable.py) | Checkpoints. A stopped job continues from where it was |
+| [pipeline/runner.py](pipeline/runner.py) | Runs a job on Kaggle, then Colab, then a local GPU, from the newest checkpoint |
+| [pipeline/jobs/selftest](pipeline/jobs/selftest) | A small job that tests stopping and continuing |
 
-## Running a job
+Clone a competition repository inside this folder and run its jobs from here:
 
 ```bash
-python pipeline/runner.py quota                                 # Kaggle GPU hours left
-python pipeline/runner.py step name-that-llm/jobs/<job>         # start, check, resume or collect
-python pipeline/runner.py watch name-that-llm/jobs/<job> 10     # repeat every 10 minutes until done
+git clone https://github.com/prayag-1771/name-that-llm
+python pipeline/runner.py quota                              # Kaggle GPU hours left
+python pipeline/runner.py step name-that-llm/jobs/<job>      # start, check, resume or collect
+python pipeline/runner.py watch name-that-llm/jobs/<job> 10  # repeat every 10 minutes until done
 ```
 
-`runner.py` is set up for Windows with WSL. It needs the Kaggle CLI signed in, and the Google Colab CLI signed in inside WSL if Colab is used. It never submits to a competition.
-
-Kaggle rules require publicly shared competition code to be posted on Kaggle as well, so code published here for a running competition also gets a public Kaggle notebook.
-
-Competition data is not included. Download it from Kaggle after accepting each competition's rules.
+A job is a folder with `job.json` (settings) and `train.py` (code). `runner.py` is set up for Windows with WSL. It needs the Kaggle CLI signed in, and the Google Colab CLI signed in inside WSL if Colab is used. It never submits to a competition.

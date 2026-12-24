@@ -27,7 +27,10 @@ except BaseException:
     if resumable.LAST:
         resumable.LAST._write_state(error=traceback.format_exc()[-1500:])
         resumable.LAST.sync(wait=True)
-    raise
+    traceback.print_exc()
+    # Kaggle only passes on the files of a version that did not fail, so a job with checkpoints ends normally
+    # here and the runner reads the error from state.json. Submission notebooks must fail visibly.
+    if not (resumable.LAST and os.environ.get("RUN_KEEP_OUTPUT") == "1"): raise
 '''
 
 
@@ -73,8 +76,9 @@ class Job:
 
     # ---- one self-contained file that carries the helper, the training code and the settings ----
     def parts(self, **env):
-        prog = self.newest()[0] if self.cfg.get("resume", True) else 0
-        e = {"RUN_JOB": self.slug, "RUN_MIN_PROGRESS": prog, **self.cfg.get("env", {}), **env}
+        prog, _, s = self.newest() if self.cfg.get("resume", True) else (0, None, None)
+        prog = prog if s and (s.get("ckpt") or s.get("done")) else 0  # a run that failed before its first checkpoint has nothing to lose
+        e = {"RUN_JOB": self.slug, "RUN_MIN_PROGRESS": prog, "RUN_KEEP_OUTPUT": int(self.cfg.get("resume", True)), **self.cfg.get("env", {}), **env}
         files = [ROOT / "resumable.py", *[ROOT.parent / f for f in self.cfg.get("files", [])], self.dir / "train.py"]
         return {k: str(v) for k, v in e.items()}, {f.name: f.read_text(encoding="utf-8") for f in files}
 
