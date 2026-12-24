@@ -79,7 +79,7 @@ class Job:
         prog, _, s = self.newest() if self.cfg.get("resume", True) else (0, None, None)
         prog = prog if s and (s.get("ckpt") or s.get("done")) else 0  # a run that failed before its first checkpoint has nothing to lose
         e = {"RUN_JOB": self.slug, "RUN_MIN_PROGRESS": prog, "RUN_KEEP_OUTPUT": int(self.cfg.get("resume", True)), **self.cfg.get("env", {}), **env}
-        files = [ROOT / "resumable.py", *[ROOT.parent / f for f in self.cfg.get("files", [])], self.dir / "train.py"]
+        files = [ROOT / "resumable.py", ROOT / "pacing.py", *[ROOT.parent / f for f in self.cfg.get("files", [])], self.dir / "train.py"]
         return {k: str(v) for k, v in e.items()}, {f.name: f.read_text(encoding="utf-8") for f in files}
 
     def bundle(self, dest, **env):

@@ -26,6 +26,7 @@ Models are chosen by cross-validation, not by the public leaderboard. More gener
 | File | What it does |
 |---|---|
 | [pipeline/resumable.py](pipeline/resumable.py) | Checkpoints. A stopped job continues from where it was |
+| [pipeline/pacing.py](pipeline/pacing.py) | Decides how long to train: stops when a held-out score stops improving, or when the time limit is near |
 | [pipeline/runner.py](pipeline/runner.py) | Runs a job on Kaggle, then Colab, then a local GPU, from the newest checkpoint |
 | [pipeline/jobs/selftest](pipeline/jobs/selftest) | A small job that tests stopping and continuing |
 
