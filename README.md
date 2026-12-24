@@ -6,7 +6,7 @@ Solutions, experiments and shared tooling for the Kaggle competitions I enter. E
 
 | Competition | Task | Metric | Closes | Status | Best CV | Public LB |
 |---|---|---|---|---|---|---|
-| [Name That LLM](name-that-llm/) | Identify which of 18 language models wrote a short passage | Balanced accuracy | 14 Jan 2027 | Studying the problem | – | – |
+| [Name That LLM](name-that-llm/) | Identify which of 18 language models wrote a short passage | Balanced accuracy | 14 Jan 2027 | Existing solutions studied, validation next | – | – |
 
 ## How I work
 
