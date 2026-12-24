@@ -6,6 +6,8 @@
   python runner.py start JOB kaggle|colab|laptop      force a machine
 JOB is a folder inside G:/VSC_NEW/Kaggle holding job.json and train.py, one folder per competition,
 e.g. playground-series-s6e12/jobs/lgbm-baseline. Competition submissions are never made from here.
+Optional job.json keys: files (shared code to send along), kernels (other jobs whose output is an input), notebook, public, about,
+resume (false for submission notebooks), collect (pattern of files to download; model weights stay on Kaggle by default).
 """
 import json, os, shutil, subprocess, sys, tempfile, time
 from datetime import timedelta
@@ -15,6 +17,18 @@ ROOT = Path(__file__).resolve().parent
 KPY = Path(os.environ["APPDATA"]) / "uv/tools/kaggle/Scripts/python.exe"
 COLAB = "/home/praya/colab-cli/bin/colab"
 ENV = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+
+RUN_CODE = '''import resumable
+try:
+    runpy.run_path(os.path.join(code, "train.py"), run_name="__main__")
+except SystemExit as x:
+    if x.code: raise
+except BaseException:
+    if resumable.LAST:
+        resumable.LAST._write_state(error=traceback.format_exc()[-1500:])
+        resumable.LAST.sync(wait=True)
+    raise
+'''
 
 
 def sh(args, timeout=300, check=True, **kw):
@@ -58,26 +72,32 @@ class Job:
         print(msg, flush=True)
 
     # ---- one self-contained file that carries the helper, the training code and the settings ----
+    def parts(self, **env):
+        prog = self.newest()[0] if self.cfg.get("resume", True) else 0
+        e = {"RUN_JOB": self.slug, "RUN_MIN_PROGRESS": prog, **self.cfg.get("env", {}), **env}
+        files = [ROOT / "resumable.py", *[ROOT.parent / f for f in self.cfg.get("files", [])], self.dir / "train.py"]
+        return {k: str(v) for k, v in e.items()}, {f.name: f.read_text(encoding="utf-8") for f in files}
+
     def bundle(self, dest, **env):
-        e = {"RUN_JOB": self.slug, "RUN_MIN_PROGRESS": str(self.newest()[0]), **{k: str(v) for k, v in self.cfg.get("env", {}).items()}, **{k: str(v) for k, v in env.items()}}
-        src = {"resumable.py": (ROOT / "resumable.py").read_text(encoding="utf-8"), "train.py": (self.dir / "train.py").read_text(encoding="utf-8")}
+        e, src = self.parts(**env)
         dest.write_text(f'''import os, sys, runpy, tempfile, time, traceback
 os.environ.update({e!r}); os.environ["RUN_START"] = str(time.time())
 code = tempfile.mkdtemp()
 for name, text in {src!r}.items():
     open(os.path.join(code, name), "w", encoding="utf-8").write(text)
 sys.path.insert(0, code)
-import resumable
-try:
-    runpy.run_path(os.path.join(code, "train.py"), run_name="__main__")
-except SystemExit as x:
-    if x.code: raise
-except BaseException:
-    if resumable.LAST:
-        resumable.LAST._write_state(error=traceback.format_exc()[-1500:])
-        resumable.LAST.sync(wait=True)
-    raise
-''', encoding="utf-8")
+{RUN_CODE}''', encoding="utf-8")
+
+    def notebook(self, dest, **env):
+        """The same thing as a readable notebook, for jobs that are public or used for a submission."""
+        e, src = self.parts(**env)
+        code = lambda s: {"cell_type": "code", "metadata": {}, "execution_count": None, "outputs": [], "source": s}
+        cells = [{"cell_type": "markdown", "metadata": {}, "source": self.cfg.get("about", self.slug)},
+                 code(f"import os, sys, runpy, time, traceback\ncode = '/tmp/code'\nos.makedirs(code, exist_ok=True)\nsys.path.insert(0, code)\n"
+                      f"os.environ.update({e!r})\nos.environ['RUN_START'] = str(time.time())")]
+        cells += [code(f"%%writefile /tmp/code/{n}\n{s}") for n, s in src.items()] + [code(RUN_CODE)]
+        dest.write_text(json.dumps({"cells": cells, "metadata": {"kernelspec": {"name": "python3", "display_name": "Python 3", "language": "python"}},
+                                    "nbformat": 4, "nbformat_minor": 4}), encoding="utf-8")
 
     # ---- where is the newest checkpoint? -------------------------------------------------------
     def remote_state(self, src):
@@ -104,13 +124,14 @@ except BaseException:
         secs = int(self.cfg.get("budget_s") or budget * 3600)
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
-            self.bundle(d / "main.py", RUN_BUDGET_S=secs)
+            nb = self.cfg.get("notebook", False)
+            (self.notebook if nb else self.bundle)(d / ("main.ipynb" if nb else "main.py"), RUN_BUDGET_S=secs)
             (d / "kernel-metadata.json").write_text(json.dumps({
-                "id": self.kernel, "title": self.slug, "code_file": "main.py", "language": "python", "kernel_type": "script",
-                "is_private": True, "enable_gpu": gpu, "enable_internet": self.cfg.get("internet", False),
+                "id": self.kernel, "title": self.slug, "code_file": "main.ipynb" if nb else "main.py", "language": "python", "kernel_type": "notebook" if nb else "script",
+                "is_private": not self.cfg.get("public", False), "enable_gpu": gpu, "enable_internet": self.cfg.get("internet", False),
                 "competition_sources": [self.cfg["competition"]] if self.cfg.get("competition") else [],
                 "dataset_sources": self.cfg.get("datasets", []) + ([self.hub] if self.remote_state("hub") else []),
-                "kernel_sources": [self.kernel] if self.remote_state("kernel") else []}))
+                "kernel_sources": self.cfg.get("kernels", []) + ([self.kernel] if self.cfg.get("resume", True) and self.remote_state("kernel") else [])}))
             a = ["--accelerator", "NvidiaTeslaT4"] if gpu else []
             r = kag("kernels", "push", "-p", d, "-t", max(secs + 1200, 1800), *a)
         if "error" in r.lower():
@@ -223,7 +244,12 @@ from google.colab import runtime; runtime.unassign()      # give the machine bac
 
     def collect(self, src):
         self.out.mkdir(exist_ok=True)
-        kag(*(["kernels", "output", self.kernel] if src == "kernel" else ["datasets", "download", self.hub, "--unzip"]), "-p", self.out, "-o", timeout=3600)
+        if src == "kernel":  # results only: weights are large and stay on Kaggle
+            kag("kernels", "output", self.kernel, "-p", self.out, "-o", "--file-pattern", self.cfg.get("collect", r"^(?!.*\.(pt|pth|bin|safetensors)$).*$"), timeout=3600)
+        else:
+            for f in json.loads(kag("datasets", "files", self.hub, "--format", "json")):
+                if not f["name"].endswith((".pt", ".pth", ".bin", ".safetensors")):
+                    kag("datasets", "download", self.hub, "-f", f["name"], "-p", self.out, "-o", "--unzip", timeout=3600)
         self.note(f"FINISHED, results are in {self.out}", where="finished")
 
     def step(self):

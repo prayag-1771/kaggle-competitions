@@ -154,6 +154,8 @@ class Run:
 
     def mark_done(self, unit):
         self._write_state(done=self.state["done"] + [unit], ckpt=None)
+        for p in glob.glob(os.path.join(self.dir, "ckpt_*")):  # the unit is finished, its checkpoints only take space
+            os.remove(p)
         if self.dataset:
             self.sync()
 

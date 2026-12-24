@@ -6,7 +6,7 @@ Solutions, experiments and shared tooling for the Kaggle competitions I enter. E
 
 | Competition | Task | Metric | Closes | Status | Best CV | Public LB |
 |---|---|---|---|---|---|---|
-| [Name That LLM](name-that-llm/) | Identify which of 18 language models wrote a short passage | Balanced accuracy | 14 Jan 2027 | Existing solutions studied, validation next | – | – |
+| [Name That LLM](name-that-llm/) | Identify which of 18 language models wrote a short passage | Balanced accuracy | 14 Jan 2027 | Validation and baseline done, training encoders | 0.352 | – |
 
 ## How I work
 
@@ -31,6 +31,7 @@ pipeline/             shared tools
   NOTES.md            problem, rules, findings, decisions
   PLAN.md             what I intend to try, and in what order
   experiments.csv     every experiment and its score
+  validate.py         folds and scoring shared by every experiment
   jobs/               one folder per training job (job.json, train.py)
 KAGGLE_NOTES.md       general notes on competing
 ```
