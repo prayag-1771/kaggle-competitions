@@ -7,7 +7,7 @@
 JOB is a folder inside G:/VSC_NEW/Kaggle holding job.json and train.py, one folder per competition,
 e.g. playground-series-s6e12/jobs/lgbm-baseline. Competition submissions are never made from here.
 Optional job.json keys: files (shared code to send along), kernels (other jobs whose output is an input), notebook, public, about,
-resume (false for submission notebooks), collect (pattern of files to download; model weights stay on Kaggle by default).
+tpu (true for a Kaggle TPU, which has its own weekly hours), resume (false for submission notebooks), collect (pattern of files to download; model weights stay on Kaggle by default).
 """
 import json, os, shutil, subprocess, sys, tempfile, time
 from datetime import timedelta
@@ -50,11 +50,11 @@ def user():
     return next(l.split(":")[1].strip() for l in kag("config", "view").splitlines() if "username" in l)
 
 
-def gpu_left():
+def hours_left(kind="GPU"):
     for row in json.loads(kag("quota", "--format", "json")):
-        if row["resource"] == "GPU":
+        if row["resource"] == kind:
             return float(str(row["remaining"]).rstrip("h"))
-    raise RuntimeError("no GPU row in quota")
+    raise RuntimeError(f"no {kind} row in quota")
 
 
 class Job:
@@ -120,11 +120,12 @@ sys.path.insert(0, code)
 
     # ---- Kaggle -------------------------------------------------------------------------------
     def start_kaggle(self):
-        gpu, budget = self.cfg.get("gpu", True), self.cfg.get("kaggle_hours", 8.5)
-        if gpu:
-            budget = min(budget, gpu_left() - 0.5)
+        tpu = self.cfg.get("tpu", False)
+        gpu, budget = self.cfg.get("gpu", True) and not tpu, self.cfg.get("kaggle_hours", 8.5)
+        if gpu or tpu:
+            kind = "TPU" if tpu else "GPU"; budget = min(budget, hours_left(kind) - 0.5)
             if budget < 0.5:
-                raise RuntimeError("Kaggle GPU hours are used up")
+                raise RuntimeError(f"Kaggle {kind} hours are used up")
         secs = int(self.cfg.get("budget_s") or budget * 3600)
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
@@ -132,15 +133,15 @@ sys.path.insert(0, code)
             (self.notebook if nb else self.bundle)(d / ("main.ipynb" if nb else "main.py"), RUN_BUDGET_S=secs)
             (d / "kernel-metadata.json").write_text(json.dumps({
                 "id": self.kernel, "title": self.slug, "code_file": "main.ipynb" if nb else "main.py", "language": "python", "kernel_type": "notebook" if nb else "script",
-                "is_private": not self.cfg.get("public", False), "enable_gpu": gpu, "enable_internet": self.cfg.get("internet", False),
+                "is_private": not self.cfg.get("public", False), "enable_gpu": gpu, "enable_tpu": tpu, "enable_internet": self.cfg.get("internet", False),
                 "competition_sources": [self.cfg["competition"]] if self.cfg.get("competition") else [],
                 "dataset_sources": self.cfg.get("datasets", []) + ([self.hub] if self.remote_state("hub") else []),
                 "kernel_sources": self.cfg.get("kernels", []) + ([self.kernel] if self.cfg.get("resume", True) and self.remote_state("kernel") else [])}))
-            a = ["--accelerator", "NvidiaTeslaT4"] if gpu else []
+            a = ["--accelerator", self.cfg.get("tpu_type", "TpuV5E8") if tpu else "NvidiaTeslaT4"] if gpu or tpu else []
             r = kag("kernels", "push", "-p", d, "-t", max(secs + 1200, 1800), *a)
         if "error" in r.lower():
             raise RuntimeError(r[-500:])
-        self.note(f"started on Kaggle ({'GPU' if gpu else 'CPU'}, stops itself after {secs / 3600:.2f} h)", where="kaggle", t=time.time())
+        self.note(f"started on Kaggle ({'TPU' if tpu else 'GPU' if gpu else 'CPU'}, stops itself after {secs / 3600:.2f} h)", where="kaggle", t=time.time())
 
     def kaggle_status(self):
         r = kag("kernels", "status", self.kernel).lower()
@@ -237,7 +238,7 @@ from google.colab import runtime; runtime.unassign()      # give the machine bac
 
     # ---- the decision ---------------------------------------------------------------------------
     def launch(self, skip=()):
-        for place in ("kaggle", "colab", "laptop"):
+        for place in ("kaggle",) if self.cfg.get("tpu") else ("kaggle", "colab", "laptop"):  # TPU code does not run on a GPU
             if place in skip:
                 continue
             try:
@@ -296,7 +297,7 @@ from google.colab import runtime; runtime.unassign()      # give the machine bac
 if __name__ == "__main__":
     a = sys.argv[1:]
     if a[:1] == ["quota"]:
-        print(f"Kaggle GPU hours left: {gpu_left():.2f}")
+        print(f"Kaggle hours left: GPU {hours_left():.2f}, TPU {hours_left('TPU'):.2f}")
     elif len(a) >= 2 and a[0] == "step":
         Job(a[1]).step()
     elif len(a) >= 2 and a[0] == "watch":
