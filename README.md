@@ -44,4 +44,6 @@ python pipeline/runner.py watch name-that-llm/jobs/<job> 10     # repeat every 1
 
 `runner.py` is set up for Windows with WSL. It needs the Kaggle CLI signed in, and the Google Colab CLI signed in inside WSL if Colab is used. It never submits to a competition.
 
+Training code for a competition is added here after it closes, because the rules only allow sharing it on Kaggle while the competition is running.
+
 Competition data is not included. Download it from Kaggle after accepting each competition's rules.
