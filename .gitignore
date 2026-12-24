@@ -20,8 +20,3 @@ credentials.json
 access_token
 .env
 *.key
-
-# Running competitions: rule 6.b lets competition code be shared publicly only on Kaggle.
-# Remove a line here once that competition has closed.
-name-that-llm/jobs/
-name-that-llm/private/

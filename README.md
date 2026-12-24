@@ -29,6 +29,7 @@ pipeline/             shared tools
   runner.py           runs a job on Kaggle, then Colab, then a local GPU
 <competition>/
   NOTES.md            problem, rules, findings, decisions
+  PLAN.md             what I intend to try, and in what order
   experiments.csv     every experiment and its score
   jobs/               one folder per training job (job.json, train.py)
 KAGGLE_NOTES.md       general notes on competing
@@ -44,6 +45,6 @@ python pipeline/runner.py watch name-that-llm/jobs/<job> 10     # repeat every 1
 
 `runner.py` is set up for Windows with WSL. It needs the Kaggle CLI signed in, and the Google Colab CLI signed in inside WSL if Colab is used. It never submits to a competition.
 
-Training code for a competition is added here after it closes, because the rules only allow sharing it on Kaggle while the competition is running.
+Kaggle rules require publicly shared competition code to be posted on Kaggle as well, so code published here for a running competition also gets a public Kaggle notebook.
 
 Competition data is not included. Download it from Kaggle after accepting each competition's rules.
