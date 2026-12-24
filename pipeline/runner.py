@@ -41,7 +41,19 @@ def sh(args, timeout=300, check=True, **kw):
     return r.stdout + ("" if check else r.stderr)
 
 
-def kag(*a, **kw): return sh([KPY, "-m", "kaggle", *a], **kw)
+RENEW = "from kagglesdk import KaggleClient as C; from kagglesdk.kaggle_creds import KaggleCredentials as K; K.load(client=C()).refresh_access_token()"
+
+
+def kag(*a, **kw):
+    try:
+        return sh([KPY, "-m", "kaggle", *a], **kw)
+    except RuntimeError as x:  # the sign-in lasts a few hours and does not always renew itself
+        if not any(s in str(x) for s in ("Authentication required", "was denied", "401")):
+            raise
+        sh([KPY, "-c", RENEW], check=False)
+        return sh([KPY, "-m", "kaggle", *a], **kw)
+
+
 def wsl(*a, **kw): return sh(["wsl", "-d", "Ubuntu", "-e", *a], **kw)  # -e: no extra shell, so quoting stays intact
 def wpath(p): p = Path(p).resolve(); return f"/mnt/{p.drive[0].lower()}{p.as_posix()[2:]}"
 
@@ -301,10 +313,16 @@ if __name__ == "__main__":
     elif len(a) >= 2 and a[0] == "step":
         Job(a[1]).step()
     elif len(a) >= 2 and a[0] == "watch":
+        misses = 0
         while True:
-            j = Job(a[1]); j.step()
-            if j.st["where"] in ("finished", "failed"):
-                break
+            try:
+                j = Job(a[1]); j.step(); misses = 0
+                if j.st["where"] in ("finished", "failed"):
+                    break
+            except Exception as x:  # a short outage must not end the watch; the job itself runs elsewhere
+                misses += 1; print(f"could not check ({misses}):", str(x)[-200:], flush=True)
+                if misses >= 12:
+                    raise
             time.sleep(60 * float(a[2] if len(a) > 2 else 10))
     elif len(a) == 3 and a[0] == "start" and a[2] in ("kaggle", "colab", "laptop"):
         getattr(Job(a[1]), "start_" + a[2])()
