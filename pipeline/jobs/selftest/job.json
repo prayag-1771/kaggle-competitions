@@ -1,0 +1,1 @@
+{"slug": "resume-selftest", "gpu": false, "vram_gb": 0.5, "data_gb": 0, "budget_s": 120, "env": {"T_STEPS": 60, "T_NAP": 1}}

@@ -1,0 +1,281 @@
+"""Runs a job on Kaggle -> Colab -> laptop, always continuing from the newest checkpoint.
+
+  python runner.py quota              GPU hours left on Kaggle
+  python runner.py step  JOB          do whatever is next: start, check, continue, switch machine, or collect results
+  python runner.py watch JOB [min]    repeat 'step' until the job is finished
+  python runner.py start JOB kaggle|colab|laptop      force a machine
+JOB is a folder inside G:/VSC_NEW/Kaggle holding job.json and train.py, one folder per competition,
+e.g. playground-series-s6e12/jobs/lgbm-baseline. Competition submissions are never made from here.
+"""
+import json, os, shutil, subprocess, sys, tempfile, time
+from datetime import timedelta
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+KPY = Path(os.environ["APPDATA"]) / "uv/tools/kaggle/Scripts/python.exe"
+COLAB = "/home/praya/colab-cli/bin/colab"
+ENV = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
+
+
+def sh(args, timeout=300, check=True, **kw):
+    r = subprocess.run([str(a) for a in args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, env=ENV, **kw)
+    if check and r.returncode:
+        raise RuntimeError(f"{args[1:5]} failed: {(r.stdout + r.stderr)[-800:]}")
+    return r.stdout + ("" if check else r.stderr)
+
+
+def kag(*a, **kw): return sh([KPY, "-m", "kaggle", *a], **kw)
+def wsl(*a, **kw): return sh(["wsl", "-d", "Ubuntu", "-e", *a], **kw)  # -e: no extra shell, so quoting stays intact
+def wpath(p): p = Path(p).resolve(); return f"/mnt/{p.drive[0].lower()}{p.as_posix()[2:]}"
+
+
+def user():
+    return next(l.split(":")[1].strip() for l in kag("config", "view").splitlines() if "username" in l)
+
+
+def gpu_left():
+    for row in json.loads(kag("quota", "--format", "json")):
+        if row["resource"] == "GPU":
+            return float(str(row["remaining"]).rstrip("h"))
+    raise RuntimeError("no GPU row in quota")
+
+
+class Job:
+    def __init__(self, name):
+        self.dir = ROOT.parent / name
+        if not (self.dir / "job.json").exists():
+            sys.exit(f"no job.json in {self.dir}")
+        self.cfg = json.loads((self.dir / "job.json").read_text(encoding="utf-8"))
+        self.slug, self.user = self.cfg["slug"], user()
+        self.kernel, self.hub = f"{self.user}/{self.slug}", f"{self.user}/{self.slug}-ckpt"
+        self.sf, self.out = self.dir / ".state.json", self.dir / "out"
+        self.st = json.loads(self.sf.read_text()) if self.sf.exists() else {"where": None, "log": []}
+
+    def note(self, msg, **kw):
+        self.st.update(kw)
+        self.st["log"].append(f"{time.strftime('%Y-%m-%d %H:%M')} {msg}")
+        self.sf.write_text(json.dumps(self.st, indent=1))
+        print(msg, flush=True)
+
+    # ---- one self-contained file that carries the helper, the training code and the settings ----
+    def bundle(self, dest, **env):
+        e = {"RUN_JOB": self.slug, "RUN_MIN_PROGRESS": str(self.newest()[0]), **{k: str(v) for k, v in self.cfg.get("env", {}).items()}, **{k: str(v) for k, v in env.items()}}
+        src = {"resumable.py": (ROOT / "resumable.py").read_text(encoding="utf-8"), "train.py": (self.dir / "train.py").read_text(encoding="utf-8")}
+        dest.write_text(f'''import os, sys, runpy, tempfile, time, traceback
+os.environ.update({e!r}); os.environ["RUN_START"] = str(time.time())
+code = tempfile.mkdtemp()
+for name, text in {src!r}.items():
+    open(os.path.join(code, name), "w", encoding="utf-8").write(text)
+sys.path.insert(0, code)
+import resumable
+try:
+    runpy.run_path(os.path.join(code, "train.py"), run_name="__main__")
+except SystemExit as x:
+    if x.code: raise
+except BaseException:
+    if resumable.LAST:
+        resumable.LAST._write_state(error=traceback.format_exc()[-1500:])
+        resumable.LAST.sync(wait=True)
+    raise
+''', encoding="utf-8")
+
+    # ---- where is the newest checkpoint? -------------------------------------------------------
+    def remote_state(self, src):
+        with tempfile.TemporaryDirectory() as d:
+            if src == "kernel":
+                kag("kernels", "output", self.kernel, "-p", d, "-o", "-q", "--file-pattern", r"state\.json$", check=False)
+            else:
+                kag("datasets", "download", self.hub, "-f", "state.json", "-p", d, "-o", "-q", "--unzip", check=False)
+            for p in Path(d).rglob("state.json"):
+                return json.loads(p.read_text())
+        return None
+
+    def newest(self):
+        c = [(s["progress"], src, s) for src in ("kernel", "hub") if (s := self.remote_state(src))]
+        return max(c, key=lambda x: x[0]) if c else (0, None, None)
+
+    # ---- Kaggle -------------------------------------------------------------------------------
+    def start_kaggle(self):
+        gpu, budget = self.cfg.get("gpu", True), self.cfg.get("kaggle_hours", 8.5)
+        if gpu:
+            budget = min(budget, gpu_left() - 0.5)
+            if budget < 0.5:
+                raise RuntimeError("Kaggle GPU hours are used up")
+        secs = int(self.cfg.get("budget_s") or budget * 3600)
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            self.bundle(d / "main.py", RUN_BUDGET_S=secs)
+            (d / "kernel-metadata.json").write_text(json.dumps({
+                "id": self.kernel, "title": self.slug, "code_file": "main.py", "language": "python", "kernel_type": "script",
+                "is_private": True, "enable_gpu": gpu, "enable_internet": self.cfg.get("internet", False),
+                "competition_sources": [self.cfg["competition"]] if self.cfg.get("competition") else [],
+                "dataset_sources": self.cfg.get("datasets", []) + ([self.hub] if self.remote_state("hub") else []),
+                "kernel_sources": [self.kernel] if self.remote_state("kernel") else []}))
+            a = ["--accelerator", "NvidiaTeslaT4"] if gpu else []
+            r = kag("kernels", "push", "-p", d, "-t", max(secs + 1200, 1800), *a)
+        if "error" in r.lower():
+            raise RuntimeError(r[-500:])
+        self.note(f"started on Kaggle ({'GPU' if gpu else 'CPU'}, stops itself after {secs / 3600:.2f} h)", where="kaggle", t=time.time())
+
+    def kaggle_status(self):
+        r = kag("kernels", "status", self.kernel).lower()
+        return next((s for s in ("complete", "error", "cancel", "running", "queued") if s in r), r.strip())
+
+    # ---- Colab --------------------------------------------------------------------------------
+    def temp_token(self, hours):
+        code = ("import sys;from datetime import timedelta;from kaggle.api.kaggle_api_extended import KaggleApi;from kagglesdk.kaggle_creds import KaggleCredentials\n"
+                f"a=KaggleApi();a.authenticate()\nwith a.build_kaggle_client() as k: sys.stdout.write(KaggleCredentials.load(client=k).generate_access_token(timedelta(hours={hours})).token)")
+        return sh([KPY, "-c", code]).strip().splitlines()[-1]
+
+    def ensure_hub(self):
+        if "404" not in (r := kag("datasets", "status", self.hub, check=False)) and "ready" in r.lower():
+            return
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "readme.txt").write_text("private checkpoints")
+            Path(d, "dataset-metadata.json").write_text(json.dumps({"id": self.hub, "title": f"{self.slug}-ckpt", "licenses": [{"name": "other"}]}))
+            kag("datasets", "create", "-p", d, "-q")        # private unless --public is given
+        for _ in range(12):
+            if "ready" in kag("datasets", "status", self.hub, check=False).lower():
+                return
+            time.sleep(5)
+
+    def start_colab(self):
+        self.ensure_hub()
+        hours, tmp = self.cfg.get("colab_hours", 11), self.dir / ".colab"
+        tmp.mkdir(exist_ok=True)
+        secs = int(self.cfg.get("budget_s") or hours * 3600)
+        self.bundle(tmp / "main.py", RUN_BUDGET_S=secs, RUN_WHERE="colab", RUN_DATA="/content/data", RUN_SYNC_DATASET=self.hub,
+                    RUN_RESUME_FROM="/content/resume", RUN_SYNC_MIN=self.cfg.get("sync_min", 30))
+        (tmp / "boot.py").write_text(f'''import os, subprocess, sys
+print("BOOT-OK", flush=True)
+def k(*a): return subprocess.run([sys.executable, "-m", "kaggle", *a], capture_output=True, text=True)
+os.makedirs("/root/.kaggle", exist_ok=True); os.replace("/content/kt", "/root/.kaggle/access_token"); os.chmod("/root/.kaggle/access_token", 0o600)
+subprocess.run([sys.executable, "-m", "pip", "install", "-q", "-U", "kaggle>=2.2.6", *{self.cfg.get("pip", [])!r}], check=True)
+r = k("config", "view"); print("kaggle sign-in:", "ok" if "username" in r.stdout and r.returncode == 0 else "FAILED " + (r.stdout + r.stderr)[-300:], flush=True)
+c = {self.cfg.get("competition")!r}
+if c:
+    os.makedirs("/content/data/" + c, exist_ok=True); r = k("competitions", "download", "-c", c, "-p", "/content/data/" + c)
+    if r.returncode: raise SystemExit("data download failed: " + r.stdout + r.stderr)
+    subprocess.run(f"cd /content/data/{{c}} && unzip -oq '*.zip' && rm -f *.zip", shell=True)
+for d in {self.cfg.get("datasets", [])!r}:
+    r = k("datasets", "download", d, "-p", "/content/data/" + d.split("/")[1], "--unzip")
+    if r.returncode: raise SystemExit("data download failed: " + r.stdout + r.stderr)
+for a in (["datasets", "download", {self.hub!r}, "-p", "/content/resume/hub", "--unzip"], ["kernels", "output", {self.kernel!r}, "-p", "/content/resume/kernel"]):
+    r = k(*a); print("fetch", a[2], "ok" if r.returncode == 0 else "failed: " + (r.stdout + r.stderr)[-300:], flush=True)
+rc = subprocess.Popen([sys.executable, "-u", "/content/main.py"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+for line in rc.stdout: print(line, end="", flush=True)
+print("EXIT", rc.wait(), flush=True)
+from google.colab import runtime; runtime.unassign()      # give the machine back as soon as the job ends
+''', encoding="utf-8")
+        s, gpu = self.slug, self.cfg.get("gpu", True)
+        r = wsl(COLAB, "new", "-s", s, *(["--gpu", "T4"] if gpu else []), timeout=400, check=False)
+        if s not in wsl(COLAB, "sessions", check=False):
+            raise RuntimeError("Colab gave no machine: " + r[-400:])
+        try:
+            tok = Path(tempfile.gettempdir()) / f"kt_{os.getpid()}"
+            try:
+                tok.write_text(self.temp_token(hours + 2))
+                wsl(COLAB, "upload", "-s", s, wpath(tok), "/content/kt")
+            finally:
+                tok.unlink(missing_ok=True)
+            wsl(COLAB, "upload", "-s", s, wpath(tmp / "main.py"), "/content/main.py")
+            log = wpath(tmp / "colab.log")
+            wsl("bash", "-c", f"cd {wpath(tmp)} && rm -f colab.log && (setsid nohup {COLAB} exec -s {s} -f boot.py --timeout 0 > colab.log 2>&1 &) ; for i in $(seq 60); do grep -q BOOT-OK {log} && exit 0; sleep 1; done; exit 1")
+        except Exception:
+            wsl(COLAB, "stop", "-s", s, check=False)
+            raise
+        self.note(f"started on Colab ({'T4 GPU' if gpu else 'CPU'}, up to {secs / 3600:.2f} h); laptop is no longer needed", where="colab", t=time.time())
+
+    # ---- laptop -------------------------------------------------------------------------------
+    def start_laptop(self):
+        need, free = self.cfg.get("data_gb", 0) * 2 + 1, shutil.disk_usage(self.dir).free / 1e9
+        if self.cfg.get("gpu", True) and self.cfg.get("vram_gb", 99) > 3.5:
+            raise RuntimeError("this model does not fit in the laptop's 4 GB GPU")
+        if free < need:
+            raise RuntimeError(f"laptop has {free:.1f} GB free, needs about {need:.1f} GB")
+        w = self.dir / "laptop"
+        src = self.newest()[1]
+        if src:
+            kag(*(["kernels", "output", self.kernel] if src == "kernel" else ["datasets", "download", self.hub, "--unzip"]), "-p", w / "resume", "-o")
+        w.mkdir(exist_ok=True)
+        if (c := self.cfg.get("competition")) and not (w / "data" / c).exists():
+            kag("competitions", "download", "-c", c, "-p", w / "data" / c, timeout=7200)
+            for z in (w / "data" / c).glob("*.zip"):
+                shutil.unpack_archive(z, w / "data" / c); z.unlink()
+        for ds in self.cfg.get("datasets", []):
+            if not (w / "data" / ds.split("/")[1]).exists():
+                kag("datasets", "download", ds, "-p", w / "data" / ds.split("/")[1], "--unzip", timeout=7200)
+        self.bundle(w / "main.py", RUN_WHERE="laptop", RUN_DIR=w / "run", RUN_DATA=w / "data", RUN_RESUME_FROM=w / "resume", RUN_BUDGET_S=10**7)
+        p = subprocess.Popen([shutil.which("python"), "-u", "main.py"], cwd=w, stdout=open(w / "log.txt", "a"), stderr=subprocess.STDOUT,
+                             creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS)
+        self.note(f"started on the laptop (process {p.pid})", where="laptop", t=time.time(), pid=p.pid)
+
+    # ---- the decision ---------------------------------------------------------------------------
+    def launch(self, skip=()):
+        for place in ("kaggle", "colab", "laptop"):
+            if place in skip:
+                continue
+            try:
+                return getattr(self, "start_" + place)()
+            except Exception as x:
+                self.note(f"{place} not possible: {x}")
+        self.note("no machine is available now; the checkpoint is safe, run 'step' again later", where="waiting")
+
+    def collect(self, src):
+        self.out.mkdir(exist_ok=True)
+        kag(*(["kernels", "output", self.kernel] if src == "kernel" else ["datasets", "download", self.hub, "--unzip"]), "-p", self.out, "-o", timeout=3600)
+        self.note(f"FINISHED, results are in {self.out}", where="finished")
+
+    def step(self):
+        w = self.st["where"]
+        if w == "finished":
+            return print("already finished:", self.out)
+        if w == "failed":
+            return print("stopped after an error; fix the code, then use 'start'")
+        if w == "kaggle":
+            s = self.kaggle_status()
+            if s in ("running", "queued"):
+                return print(f"Kaggle: {s}")
+            if s == "error":
+                return self.note("Kaggle run ended with an error, see: kaggle kernels logs " + self.kernel, where="failed")
+        elif w == "colab":
+            if self.slug in wsl(COLAB, "sessions", check=False):
+                s = self.remote_state("hub")
+                return print("Colab: running, last synced progress", s["progress"] if s else "none yet")
+        elif w == "laptop":
+            if str(self.st["pid"]) in sh(["tasklist", "/FI", f"PID eq {self.st['pid']}", "/NH"]):
+                return print("laptop: running")
+            f = self.dir / "laptop/run/state.json"
+            s = json.loads(f.read_text()) if f.exists() else {"error": "crashed before starting, see laptop/log.txt", "finished": False}
+            if s.get("error"):
+                return self.note("CODE ERROR on the laptop: " + s["error"][-400:], where="failed")
+            if s["finished"]:
+                shutil.copytree(self.dir / "laptop/run", self.out, dirs_exist_ok=True)
+                return self.note(f"FINISHED, results are in {self.out}", where="finished")
+            return self.start_laptop()
+        prog, src, s = self.newest()
+        if s and s["finished"]:
+            return self.collect(src)
+        if s and s.get("error") and w:
+            return self.note("CODE ERROR: " + s["error"][-400:], where="failed", prog=prog)
+        stuck = w == "colab" and prog <= self.st.get("prog", 0)
+        self.note(f"next leg from progress {prog}" + (" (Colab made no progress, skipping it)" if stuck else ""), prog=prog)
+        self.launch(skip=("colab",) if stuck else ())
+
+
+if __name__ == "__main__":
+    a = sys.argv[1:]
+    if a[:1] == ["quota"]:
+        print(f"Kaggle GPU hours left: {gpu_left():.2f}")
+    elif len(a) >= 2 and a[0] == "step":
+        Job(a[1]).step()
+    elif len(a) >= 2 and a[0] == "watch":
+        while True:
+            j = Job(a[1]); j.step()
+            if j.st["where"] in ("finished", "failed"):
+                break
+            time.sleep(60 * float(a[2] if len(a) > 2 else 10))
+    elif len(a) == 3 and a[0] == "start" and a[2] in ("kaggle", "colab", "laptop"):
+        getattr(Job(a[1]), "start_" + a[2])()
+    else:
+        print(__doc__)
