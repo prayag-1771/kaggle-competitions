@@ -21,6 +21,7 @@ KPY = Path(os.environ["APPDATA"]) / "uv/tools/kaggle/Scripts/python.exe"
 COLAB = "/home/praya/colab-cli/bin/colab"
 ENV = {**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"}
 
+REFUSED = {}  # when Colab last had no machine of a kind; every question wakes up Linux on the laptop
 RUN_CODE = '''import resumable
 try:
     runpy.run_path(os.path.join(code, "train.py"), run_name="__main__")
@@ -196,6 +197,9 @@ sys.path.insert(0, code)
             time.sleep(5)
 
     def start_colab(self):
+        kind = "TPU" if self.cfg.get("colab_tpu") else "GPU"
+        if time.time() - REFUSED.get(kind, 0) < 1800:
+            raise RuntimeError(f"Colab had no {kind} less than half an hour ago")
         self.ensure_hub()
         hours, tmp = self.cfg.get("colab_hours", 11), self.dir / ".colab"
         tmp.mkdir(exist_ok=True)
@@ -234,6 +238,7 @@ from google.colab import runtime; runtime.unassign()      # give the machine bac
         else:
             r = wsl(COLAB, "new", "-s", s, *(["--gpu", "T4"] if gpu else []), timeout=400, check=False)
         if s not in wsl(COLAB, "sessions", check=False):
+            REFUSED[kind] = time.time()
             raise RuntimeError("Colab gave no machine: " + r[-400:])
         try:
             tok = Path(tempfile.gettempdir()) / f"kt_{os.getpid()}"
