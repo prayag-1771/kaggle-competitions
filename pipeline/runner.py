@@ -169,7 +169,14 @@ sys.path.insert(0, code)
                 "dataset_sources": self.cfg.get("datasets", []) + ([self.hub] if self.remote_state("hub") else []),
                 "kernel_sources": self.cfg.get("kernels", []) + ([self.kernel] if self.cfg.get("resume", True) and self.remote_state("kernel") else [])}))
             a = ["--accelerator", self.cfg.get("tpu_type", "TpuV5E8") if tpu else "NvidiaTeslaT4"] if gpu or tpu else []
-            r = kag("kernels", "push", "-p", d, "-t", max(secs + 1200, 1800), *a)
+            push = lambda: kag("kernels", "push", "-p", d, "-t", max(secs + 1200, 1800), *a)
+            try:
+                r = push()
+            except RuntimeError as x:  # Kaggle lets only some public notebooks start per day, private ones are not counted
+                if "rate limited" not in str(x) or not self.cfg.get("public"):
+                    raise
+                m = d / "kernel-metadata.json"; m.write_text(json.dumps({**json.loads(m.read_text()), "is_private": True})); r = push()
+                self.note("the daily limit for public notebooks is reached, so this run is private; make it public later")
         if "error" in r.lower():
             raise RuntimeError(r[-500:])
         self.note(f"started on Kaggle ({'TPU' if tpu else 'GPU' if gpu else 'CPU'}, stops itself after {secs / 3600:.2f} h)", where="kaggle", t=time.time())
