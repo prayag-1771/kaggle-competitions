@@ -27,7 +27,7 @@ Models are chosen by cross-validation, not by the public leaderboard. More gener
 |---|---|
 | [pipeline/resumable.py](pipeline/resumable.py) | Checkpoints. A stopped job continues from where it was |
 | [pipeline/pacing.py](pipeline/pacing.py) | Decides how long to train: stops when a held-out score stops improving, or when the time limit is near |
-| [pipeline/runner.py](pipeline/runner.py) | Runs a job on Kaggle, then Colab, then a local GPU, from the newest checkpoint |
+| [pipeline/runner.py](pipeline/runner.py) | Runs a job on Kaggle, then Colab, then a local GPU, from the newest checkpoint. It can also work through a list of jobs |
 | [pipeline/jobs/tputest](pipeline/jobs/tputest) | Shows what a Kaggle TPU session offers and how fast it trains |
 | [pipeline/jobs/selftest](pipeline/jobs/selftest) | A small job that tests stopping and continuing |
 
@@ -38,6 +38,7 @@ git clone https://github.com/prayag-1771/name-that-llm
 python pipeline/runner.py quota                              # Kaggle GPU hours left
 python pipeline/runner.py step name-that-llm/jobs/<job>      # start, check, resume or collect
 python pipeline/runner.py watch name-that-llm/jobs/<job> 10  # repeat every 10 minutes until done
+python pipeline/runner.py queue name-that-llm/queue.json 10  # work through a list of jobs, in order
 ```
 
-A job is a folder with `job.json` (settings) and `train.py` (code). `runner.py` is set up for Windows with WSL. It needs the Kaggle CLI signed in, and the Google Colab CLI signed in inside WSL if Colab is used. It never submits to a competition.
+A job is a folder with `job.json` (settings) and `train.py` (code). A queue is a list of jobs. Each one starts as soon as a machine is free, and it can wait for a date, a file, or other jobs. `runner.py` is set up for Windows with WSL. It needs the Kaggle CLI signed in, and the Google Colab CLI signed in inside WSL if Colab is used. It never submits to a competition.

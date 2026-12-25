@@ -4,6 +4,8 @@
   python runner.py step  JOB          do whatever is next: start, check, continue, switch machine, or collect results
   python runner.py watch JOB [min]    repeat 'step' until the job is finished
   python runner.py start JOB kaggle|colab|laptop      force a machine
+  python runner.py queue LIST [min]   work through a list of jobs in order, as machines become free, see queue()
+  python runner.py news  LIST         wait until a job of the list finishes or fails, and say which
 JOB is a folder inside G:/VSC_NEW/Kaggle holding job.json and train.py, one folder per competition,
 e.g. playground-series-s6e12/jobs/lgbm-baseline. Competition submissions are never made from here.
 Optional job.json keys: files (shared code to send along), kernels (other jobs whose output is an input), notebook, public, about,
@@ -11,6 +13,7 @@ tpu (true for a Kaggle TPU, which has its own weekly hours), colab_tpu (e.g. "V5
 """
 import json, os, shutil, subprocess, sys, tempfile, time
 from datetime import timedelta
+from functools import lru_cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -72,6 +75,7 @@ def wsl(*a, **kw): return sh(["wsl", "-d", "Ubuntu", "-e", *a], **kw)  # -e: no 
 def wpath(p): p = Path(p).resolve(); return f"/mnt/{p.drive[0].lower()}{p.as_posix()[2:]}"
 
 
+@lru_cache
 def user():
     return next(l.split(":")[1].strip() for l in kag("config", "view").splitlines() if "username" in l)
 
@@ -328,6 +332,75 @@ from google.colab import runtime; runtime.unassign()      # give the machine bac
         self.launch(skip=("colab",) if stuck else ())
 
 
+class Ready(Job):
+    """A notebook folder that is complete already, for example a submission notebook. It is pushed once and then watched. Nothing is submitted."""
+
+    def __init__(self, name, hours=2):
+        self.dir, self.hours = ROOT.parent / name, hours; meta = json.loads((self.dir / "kernel-metadata.json").read_text(encoding="utf-8"))
+        self.cfg, self.kernel, self.sf = {"places": ["kaggle"], "gpu": meta.get("enable_gpu", False)}, meta["id"], self.dir / ".state.json"
+        self.st = json.loads(self.sf.read_text()) if self.sf.exists() else {"where": None, "log": []}
+
+    def start_kaggle(self):
+        r = kag("kernels", "push", "-p", self.dir, "-t", int(self.hours * 3600), *(["--accelerator", "NvidiaTeslaT4"] if self.cfg["gpu"] else []))
+        if "error" in r.lower():
+            raise RuntimeError(r[-500:])
+        self.note(f"started on Kaggle for at most {self.hours} h: {r.strip()[-300:]}", where="kaggle", t=time.time())
+
+    def step(self):
+        if self.st["where"] != "kaggle":
+            return self.launch()
+        s = self.kaggle_status()
+        if s in ("running", "queued"):
+            return print(f"Kaggle: {s}")
+        self.note(f"Kaggle run ended: {s}", where="finished" if s == "complete" else "failed")
+
+
+def queue(file, minutes):
+    """Works through a list of jobs in order. The list is read again in every round, so it can be changed at any time. An entry is
+    {"job": folder} or {"notebook": folder, "hours": 2}. It can name its machines ("places") and wait: "from": "2026-12-26 05:31",
+    "after": [jobs that must have finished], "file": a file that must exist."""
+    import msvcrt
+    lock = open((ROOT.parent / file).with_suffix(".lock"), "w")
+    try:
+        msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)  # given back by Windows when this process ends, however it ends
+    except OSError:
+        sys.exit("a queue for this list is running already")
+    while True:
+        full, left, now = set(), 0, time.strftime("%Y-%m-%d %H:%M")
+        for e in json.loads((ROOT.parent / file).read_text(encoding="utf-8")):
+            name = e.get("job") or e["notebook"]
+            try:
+                j = Job(name) if "job" in e else Ready(name, e.get("hours", 2)); j.cfg.update({k: e[k] for k in ("places",) if k in e})
+                if j.st["where"] in ("finished", "failed"):
+                    continue
+                left += 1; kind = (j.cfg.get("places") or ["kaggle"])[0], "tpu" if j.cfg.get("tpu") or j.cfg.get("colab_tpu") else "gpu" if j.cfg.get("gpu", True) else "cpu"
+                if j.st["where"] in (None, "waiting") and (kind in full or now < e.get("from", "") or not (ROOT.parent / e.get("file", "")).exists() or any(Job(a).st["where"] != "finished" for a in e.get("after", []))):
+                    continue
+                print(now, name, end=": ", flush=True); j.step()
+                if j.st["where"] == "waiting":
+                    full.add(kind)  # no machine of this kind is free now, so the later jobs do not ask
+            except (Exception, SystemExit) as x:  # a short outage must not end the queue
+                print(now, name, "could not be checked:", str(x)[-200:], flush=True)
+        if not left:
+            return print("all jobs of the list have ended")
+        time.sleep(60 * minutes)
+
+
+def news(file):
+    def look():
+        folders = [ROOT.parent / (e.get("job") or e["notebook"]) for e in json.loads((ROOT.parent / file).read_text(encoding="utf-8"))]
+        return {f.name: json.loads((f / ".state.json").read_text())["where"] for f in folders if (f / ".state.json").exists()}
+    old = look()
+    while True:
+        time.sleep(30)
+        try:
+            new = look()
+        except ValueError:  # a file that is being written at this moment
+            continue
+        if ended := {k: w for k, w in new.items() if w in ("finished", "failed") and old.get(k) != w}:
+            return print(ended)
+
+
 if __name__ == "__main__":
     a = sys.argv[1:]
     if a[:1] == ["quota"]:
@@ -346,6 +419,10 @@ if __name__ == "__main__":
                 if misses >= 12:
                     raise
             time.sleep(60 * float(a[2] if len(a) > 2 else 10))
+    elif len(a) >= 2 and a[0] == "queue":
+        queue(a[1], float(a[2] if len(a) > 2 else 10))
+    elif len(a) == 2 and a[0] == "news":
+        news(a[1])
     elif len(a) == 3 and a[0] == "start" and a[2] in ("kaggle", "colab", "laptop"):
         getattr(Job(a[1]), "start_" + a[2])()
     else:

@@ -17,6 +17,7 @@
 *.parquet
 *.zip
 *.log
+*.lock
 __pycache__/
 # credentials
 kaggle.json
