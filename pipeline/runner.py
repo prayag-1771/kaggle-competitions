@@ -7,7 +7,7 @@
 JOB is a folder inside G:/VSC_NEW/Kaggle holding job.json and train.py, one folder per competition,
 e.g. playground-series-s6e12/jobs/lgbm-baseline. Competition submissions are never made from here.
 Optional job.json keys: files (shared code to send along), kernels (other jobs whose output is an input), notebook, public, about,
-tpu (true for a Kaggle TPU, which has its own weekly hours), resume (false for submission notebooks), collect (pattern of files to download; model weights stay on Kaggle by default).
+tpu (true for a Kaggle TPU, which has its own weekly hours), colab_tpu (e.g. "V5E1", free on Colab), places (machines to try, in order), resume (false for submission notebooks), collect (pattern of files to download; model weights stay on Kaggle by default).
 """
 import json, os, shutil, subprocess, sys, tempfile, time
 from datetime import timedelta
@@ -31,6 +31,20 @@ except BaseException:
     # Kaggle only passes on the files of a version that did not fail, so a job with checkpoints ends normally
     # here and the runner reads the error from state.json. Submission notebooks must fail visibly.
     if not (resumable.LAST and os.environ.get("RUN_KEEP_OUTPUT") == "1"): raise
+'''
+
+
+# Colab can answer "refused" after a long wait although the TPU was created. It then runs without a name and has to be adopted.
+ADOPT = '''import sys
+from colab_cli.common import state
+from colab_cli.state import SessionState
+name, kind = sys.argv[1:]
+known = {s.endpoint for s in state.store.list().values()}
+new = [a for a in state.client.list_assignments() if kind.lower() in a.endpoint and a.endpoint not in known and a.runtime_proxy_info]
+if new:
+    a, i = new[0], new[0].runtime_proxy_info
+    state.store.add(SessionState(name=name, token=i.token, url=i.url, endpoint=a.endpoint, token_expires_at=i.expires_at(), variant="TPU", accelerator=kind, machine_shape="STANDARD"))
+print("adopted" if new else "nothing to adopt")
 '''
 
 
@@ -198,6 +212,9 @@ if c:
 for d in {self.cfg.get("datasets", [])!r}:
     r = k("datasets", "download", d, "-p", "/content/data/" + d.split("/")[1], "--unzip")
     if r.returncode: raise SystemExit("data download failed: " + r.stdout + r.stderr)
+for n in {self.cfg.get("kernels", [])!r}:
+    r = k("kernels", "output", n, "-p", "/content/data/" + n.split("/")[1])
+    if r.returncode: raise SystemExit("input download failed: " + r.stdout + r.stderr)
 for a in (["datasets", "download", {self.hub!r}, "-p", "/content/resume/hub", "--unzip"], ["kernels", "output", {self.kernel!r}, "-p", "/content/resume/kernel"]):
     r = k(*a); print("fetch", a[2], "ok" if r.returncode == 0 else "failed: " + (r.stdout + r.stderr)[-300:], flush=True)
 rc = subprocess.Popen([sys.executable, "-u", "/content/main.py"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -205,8 +222,13 @@ for line in rc.stdout: print(line, end="", flush=True)
 print("EXIT", rc.wait(), flush=True)
 from google.colab import runtime; runtime.unassign()      # give the machine back as soon as the job ends
 ''', encoding="utf-8")
-        s, gpu = self.slug, self.cfg.get("gpu", True)
-        r = wsl(COLAB, "new", "-s", s, *(["--gpu", "T4"] if gpu else []), timeout=400, check=False)
+        s, tpu = self.slug, self.cfg.get("colab_tpu"); gpu = self.cfg.get("gpu", True) and not tpu
+        if tpu:
+            r = wsl("env", "COLAB_CLI_REQUEST_TIMEOUT=540", COLAB, "new", "-s", s, "--tpu", tpu, timeout=1500, check=False)
+            if s not in wsl(COLAB, "sessions", check=False):
+                r += wsl(COLAB.replace("bin/colab", "bin/python3"), "-c", ADOPT, s, tpu, check=False)
+        else:
+            r = wsl(COLAB, "new", "-s", s, *(["--gpu", "T4"] if gpu else []), timeout=400, check=False)
         if s not in wsl(COLAB, "sessions", check=False):
             raise RuntimeError("Colab gave no machine: " + r[-400:])
         try:
@@ -222,7 +244,7 @@ from google.colab import runtime; runtime.unassign()      # give the machine bac
         except Exception:
             wsl(COLAB, "stop", "-s", s, check=False)
             raise
-        self.note(f"started on Colab ({'T4 GPU' if gpu else 'CPU'}, up to {secs / 3600:.2f} h); laptop is no longer needed", where="colab", t=time.time())
+        self.note(f"started on Colab ({tpu + ' TPU' if tpu else 'T4 GPU' if gpu else 'CPU'}, up to {secs / 3600:.2f} h); laptop is no longer needed", where="colab", t=time.time())
 
     # ---- laptop -------------------------------------------------------------------------------
     def start_laptop(self):
@@ -250,7 +272,7 @@ from google.colab import runtime; runtime.unassign()      # give the machine bac
 
     # ---- the decision ---------------------------------------------------------------------------
     def launch(self, skip=()):
-        for place in ("kaggle",) if self.cfg.get("tpu") else ("kaggle", "colab", "laptop"):  # TPU code does not run on a GPU
+        for place in self.cfg.get("places") or (("kaggle",) if self.cfg.get("tpu") else ("kaggle", "colab", "laptop")):  # TPU code does not run on a GPU
             if place in skip:
                 continue
             try:
