@@ -345,7 +345,8 @@ from google.colab import runtime; runtime.unassign()      # give the machine bac
 
 
 class Ready(Job):
-    """A notebook folder that is complete already, for example a submission notebook. It is pushed once and then watched. Nothing is submitted."""
+    """A notebook folder that is complete already, for example a submission notebook. It is pushed once and then watched. Nothing is submitted.
+    hours: 0 for a notebook that will be submitted, in case Kaggle applies the limit of the check run to the scored run too."""
 
     def __init__(self, name, hours=2):
         self.dir, self.hours = ROOT.parent / name, hours; meta = json.loads((self.dir / "kernel-metadata.json").read_text(encoding="utf-8"))
@@ -353,10 +354,10 @@ class Ready(Job):
         self.st = json.loads(self.sf.read_text()) if self.sf.exists() else {"where": None, "log": []}
 
     def start_kaggle(self):
-        r = kag("kernels", "push", "-p", self.dir, "-t", int(self.hours * 3600), *(["--accelerator", "NvidiaTeslaT4"] if self.cfg["gpu"] else []))
+        r = kag("kernels", "push", "-p", self.dir, *(["-t", int(self.hours * 3600)] if self.hours else []), *(["--accelerator", "NvidiaTeslaT4"] if self.cfg["gpu"] else []))
         if "error" in r.lower():
             raise RuntimeError(r[-500:])
-        self.note(f"started on Kaggle for at most {self.hours} h: {r.strip()[-300:]}", where="kaggle", t=time.time())
+        self.note(f"started on Kaggle {f'for at most {self.hours} h' if self.hours else 'without a time limit of its own'}: {r.strip()[-300:]}", where="kaggle", t=time.time())
 
     def step(self):
         if self.st["where"] != "kaggle":
