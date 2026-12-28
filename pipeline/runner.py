@@ -178,9 +178,21 @@ sys.path.insert(0, code)
                     raise
                 m = d / "kernel-metadata.json"; m.write_text(json.dumps({**json.loads(m.read_text()), "is_private": True})); r = push()
                 self.note("the daily limit for public notebooks is reached, so this run is private; make it public later")
+            sent = json.loads((d / "kernel-metadata.json").read_text())
         if "error" in r.lower():
             raise RuntimeError(r[-500:])
         self.note(f"started on Kaggle ({'TPU' if tpu else 'GPU' if gpu else 'CPU'}, stops itself after {secs / 3600:.2f} h)", where="kaggle", t=time.time())
+        if gone := self.dropped(sent):
+            self.note(f"WARNING: Kaggle dropped these inputs of the run: {gone}")
+
+    def dropped(self, sent):
+        """Kaggle leaves out an input it does not accept without a word, for example an old version of a model. sent: the settings that went up."""
+        with tempfile.TemporaryDirectory() as d:
+            kag("kernels", "pull", self.kernel, "-p", d, "-m", check=False)
+            if not (p := Path(d, "kernel-metadata.json")).exists():
+                return []
+            there = json.loads(p.read_text(encoding="utf-8"))
+        return [x for k in ("competition_sources", "dataset_sources", "model_sources", "kernel_sources") for x in sent[k] if x.lower() not in {str(y).lower() for y in there.get(k) or []}]
 
     def kaggle_status(self):
         r = kag("kernels", "status", self.kernel).lower()
