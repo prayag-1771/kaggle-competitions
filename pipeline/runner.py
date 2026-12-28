@@ -335,6 +335,8 @@ from google.colab import runtime; runtime.unassign()      # give the machine bac
                 return self.note(f"FINISHED, results are in {self.out}", where="finished")
             return self.start_laptop()
         prog, src, s = self.newest()
+        if not s and (w == "kaggle" or self.st.get("prog", 0) > 0):  # a full disk or a short outage; starting again would throw away a finished run
+            raise RuntimeError("this job has run already, but its state could not be read; asking again later")
         if s and s["finished"]:
             return self.collect(src)
         if s and s.get("error") and w:
