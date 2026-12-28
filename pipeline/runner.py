@@ -8,7 +8,7 @@
   python runner.py news  LIST         wait until a job of the list finishes or fails, and say which
 JOB is a folder inside G:/VSC_NEW/Kaggle holding job.json and train.py, one folder per competition,
 e.g. playground-series-s6e12/jobs/lgbm-baseline. Competition submissions are never made from here.
-Optional job.json keys: files (shared code to send along), kernels (other jobs whose output is an input), notebook, public, about,
+Optional job.json keys: files (shared code to send along), kernels (other jobs whose output is an input), models (Kaggle models, only for runs on Kaggle), notebook, public, about,
 tpu (true for a Kaggle TPU, which has its own weekly hours), colab_tpu (e.g. "V5E1", free on Colab), places (machines to try, in order), resume (false for submission notebooks), collect (pattern of files to download; model weights stay on Kaggle by default).
 """
 import json, os, shutil, subprocess, sys, tempfile, time
@@ -167,6 +167,7 @@ sys.path.insert(0, code)
                 "is_private": not self.cfg.get("public", False), "enable_gpu": gpu, "enable_tpu": tpu, "enable_internet": self.cfg.get("internet", False),
                 "competition_sources": [self.cfg["competition"]] if self.cfg.get("competition") else [],
                 "dataset_sources": self.cfg.get("datasets", []) + ([self.hub] if self.remote_state("hub") else []),
+                "model_sources": self.cfg.get("models", []),
                 "kernel_sources": self.cfg.get("kernels", []) + ([self.kernel] if self.cfg.get("resume", True) and self.remote_state("kernel") else [])}))
             a = ["--accelerator", self.cfg.get("tpu_type", "TpuV5E8") if tpu else "NvidiaTeslaT4"] if gpu or tpu else []
             push = lambda: kag("kernels", "push", "-p", d, "-t", max(secs + 1200, 1800), *a)
