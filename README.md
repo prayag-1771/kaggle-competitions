@@ -6,6 +6,7 @@ The things I use in every Kaggle competition: my workflow, general notes, and a 
 
 | Repository | Task | Closes |
 |---|---|---|
+| [novartis-breastcancer](https://github.com/prayag-1771/novartis-breastcancer) | Rank breast cancer patients by how early the disease progresses | 18 Mar 2027 |
 | [name-that-llm](https://github.com/prayag-1771/name-that-llm) | Identify which of 18 language models wrote a short passage | 14 Jan 2027 |
 
 ## How I work
